@@ -5,14 +5,47 @@
 
 const CHINMAYA_EMAIL = 'js.c.ojaswi01@gmail.com';
 const THEME_KEY = 'portfolio-theme';
+const SAFE_LOCAL_IMAGE_RE = /^\.\/[a-zA-Z0-9._-]+\.(?:jpe?g|png|webp|gif)$/i;
+const CONTACT_COOLDOWN_MS = 15000;
+let lastContactSubmitAt = 0;
+
+function safeGetStorage(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch (e) {
+    return null;
+  }
+}
+
+function safeSetStorage(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (e) {}
+}
+
+function isSafeLocalImageSrc(src) {
+  return typeof src === 'string' && SAFE_LOCAL_IMAGE_RE.test(src);
+}
+
+function stripControlChars(str, replaceNewlinesWithSpace) {
+  if (typeof str !== 'string') return '';
+  if (replaceNewlinesWithSpace) {
+    return str.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+  }
+  return str.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+}
 
 // --------------------------------------------------------------------------
 // 1. Theme Management (Zero-FOUC & Reactive)
 // --------------------------------------------------------------------------
 function getActiveTheme() {
-  const saved = localStorage.getItem(THEME_KEY);
+  const saved = safeGetStorage(THEME_KEY);
   if (saved === 'dark' || saved === 'light') return saved;
-  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  try {
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  } catch (e) {
+    return 'light';
+  }
 }
 
 function updateThemeUI(isDark) {
@@ -55,9 +88,7 @@ function applyTheme(themeName) {
     html.classList.remove('dark');
   }
 
-  try {
-    localStorage.setItem(THEME_KEY, themeName);
-  } catch (e) {}
+  safeSetStorage(THEME_KEY, themeName);
 
   updateThemeUI(isDark);
 }
@@ -101,11 +132,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Listen for OS system theme changes
   if (window.matchMedia) {
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
-      if (!localStorage.getItem(THEME_KEY)) {
-        applyTheme(e.matches ? 'dark' : 'light');
-      }
-    });
+    try {
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+        if (!safeGetStorage(THEME_KEY)) {
+          applyTheme(e.matches ? 'dark' : 'light');
+        }
+      });
+    } catch (err) {}
   }
 
   // Set current year in footer
@@ -253,40 +286,93 @@ function showToast(message) {
 }
 
 // --------------------------------------------------------------------------
-// 6. Certificate Category Filter Tabs (Zero CSS Specificity Conflicts)
+// 6. Certificate Category Filter Tabs + Live Search (Combined, Safe Text Match)
 // --------------------------------------------------------------------------
 function initCertificateFilters() {
   const filterBtns = document.querySelectorAll('.cert-filter-btn');
   const certItems = document.querySelectorAll('.cert-grid-item');
+  const searchInput = document.getElementById('cert-search-input');
+  const searchClear = document.getElementById('cert-search-clear');
+  const countLabel = document.getElementById('cert-count-label');
+  const emptyState = document.getElementById('cert-empty-state');
 
   if (!filterBtns.length || !certItems.length) return;
 
+  let activeCategory = 'all';
+  const totalCount = certItems.length;
+
+  function applyFilters() {
+    const query = searchInput ? searchInput.value.trim().toLowerCase() : '';
+    let visibleCount = 0;
+
+    certItems.forEach(item => {
+      const itemCategory = item.getAttribute('data-category') || '';
+      const categoryMatch = activeCategory === 'all' || itemCategory === activeCategory;
+      const caption = (item.querySelector('[data-lightbox-caption]')?.getAttribute('data-lightbox-caption') || '').toLowerCase();
+      const text = (item.textContent || '').toLowerCase();
+      const queryMatch = !query || text.includes(query) || caption.includes(query);
+
+      if (categoryMatch && queryMatch) {
+        item.style.display = 'flex';
+        item.classList.remove('hidden');
+        visibleCount++;
+      } else {
+        item.style.display = 'none';
+        item.classList.add('hidden');
+      }
+    });
+
+    if (searchClear) {
+      if (query) searchClear.classList.remove('hidden');
+      else searchClear.classList.add('hidden');
+    }
+
+    if (countLabel) {
+      countLabel.textContent = (activeCategory === 'all' && !query)
+        ? `${totalCount} Verified Official Scans • Click to inspect full resolution`
+        : `Showing ${visibleCount} of ${totalCount} credentials`;
+    }
+
+    if (emptyState) {
+      if (visibleCount === 0) emptyState.classList.remove('hidden');
+      else emptyState.classList.add('hidden');
+    }
+  }
+
   filterBtns.forEach(btn => {
     btn.addEventListener('click', () => {
-      const category = btn.getAttribute('data-filter') || 'all';
+      activeCategory = btn.getAttribute('data-filter') || 'all';
 
-      // Update active state on buttons
       filterBtns.forEach(b => {
-        b.classList.remove('active', 'bg-slate-900', 'text-white', 'dark:bg-sky-500', 'dark:text-slate-950');
-        b.classList.add('bg-slate-100', 'text-slate-600', 'dark:bg-slate-800', 'dark:text-slate-400');
+        b.classList.remove('is-active', 'active');
+        b.setAttribute('aria-pressed', 'false');
       });
 
-      btn.classList.add('active', 'bg-slate-900', 'text-white', 'dark:bg-sky-500', 'dark:text-slate-950');
-      btn.classList.remove('bg-slate-100', 'text-slate-600', 'dark:bg-slate-800', 'dark:text-slate-400');
+      btn.classList.add('is-active', 'active');
+      btn.setAttribute('aria-pressed', 'true');
 
-      // Filter grid items directly via display style
-      certItems.forEach(item => {
-        const itemCategory = item.getAttribute('data-category') || '';
-        if (category === 'all' || itemCategory === category) {
-          item.style.display = 'flex';
-          item.classList.remove('hidden');
-        } else {
-          item.style.display = 'none';
-          item.classList.add('hidden');
-        }
-      });
+      applyFilters();
     });
   });
+
+  if (searchInput) {
+    searchInput.addEventListener('input', applyFilters);
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && searchInput.value) {
+        e.stopPropagation();
+        searchInput.value = '';
+        applyFilters();
+      }
+    });
+  }
+
+  if (searchClear && searchInput) {
+    searchClear.addEventListener('click', () => {
+      searchInput.value = '';
+      applyFilters();
+      searchInput.focus();
+    });
+  }
 }
 
 // --------------------------------------------------------------------------
@@ -298,14 +384,41 @@ function initLightbox() {
   const lightbox = document.getElementById('lightbox');
   if (!lightbox) return;
 
-  lightbox.addEventListener('click', (e) => {
-    if (e.target === lightbox) {
+  // Delegated click handler replaces inline onclick attributes (CSP-safe)
+  document.addEventListener('click', (e) => {
+    const trigger = e.target.closest('[data-lightbox-src]');
+    if (trigger) {
+      e.preventDefault();
+      const src = trigger.getAttribute('data-lightbox-src') || '';
+      const caption = trigger.getAttribute('data-lightbox-caption') || 'Verified Credential Scan';
+      openLightbox(src, caption);
+      return;
+    }
+
+    if (e.target.closest('[data-lightbox-close]')) {
+      e.preventDefault();
       closeLightbox();
     }
   });
 
+  // Keyboard support for role="button" thumbnail triggers
   document.addEventListener('keydown', (e) => {
+    const trigger = e.target.closest && e.target.closest('[data-lightbox-src]');
+    if (trigger && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      const src = trigger.getAttribute('data-lightbox-src') || '';
+      const caption = trigger.getAttribute('data-lightbox-caption') || 'Verified Credential Scan';
+      openLightbox(src, caption);
+      return;
+    }
+
     if (e.key === 'Escape' && !lightbox.classList.contains('hidden')) {
+      closeLightbox();
+    }
+  });
+
+  lightbox.addEventListener('click', (e) => {
+    if (e.target === lightbox) {
       closeLightbox();
     }
   });
@@ -318,9 +431,16 @@ window.openLightbox = function(src, caption) {
 
   if (!lightbox || !img) return;
 
+  // Enforce strict relative local image allowlist (prevents javascript:/data:/external injection)
+  if (!isSafeLocalImageSrc(src)) {
+    showToast('Unable to preview invalid image path.');
+    return;
+  }
+
   lastFocusedElement = document.activeElement;
   img.src = src;
-  if (cap) cap.innerHTML = caption || 'Verified Credential Scan';
+  // Use textContent instead of innerHTML to prevent DOM-based XSS
+  if (cap) cap.textContent = stripControlChars(caption || 'Verified Credential Scan', true);
 
   lightbox.classList.remove('hidden');
   lightbox.classList.add('flex');
@@ -361,9 +481,9 @@ function initScrollWatchers() {
 
     if (header) {
       if (scrollY > 20) {
-        header.classList.add('shadow-xs');
+        header.classList.add('is-scrolled');
       } else {
-        header.classList.remove('shadow-xs');
+        header.classList.remove('is-scrolled');
       }
     }
 
@@ -386,7 +506,7 @@ function initScrollWatchers() {
 }
 
 // --------------------------------------------------------------------------
-// 9. Contact Form Handler (Safe Mailto Dispatch with Email Regex Validation)
+// 9. Contact Form Handler (Validated, Throttled & Honeypot-Protected Mailto)
 // --------------------------------------------------------------------------
 function initContactForm() {
   const form = document.getElementById('contact-form');
@@ -394,38 +514,68 @@ function initContactForm() {
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
+
+    // Anti-spam honeypot: bots filling the hidden field are silently dropped
+    const honeypot = document.getElementById('contact-website');
+    if (honeypot && honeypot.value.trim() !== '') {
+      form.reset();
+      return;
+    }
+
+    // Client-side rate limiting / submission cooldown
+    const now = Date.now();
+    const elapsed = now - lastContactSubmitAt;
+    if (lastContactSubmitAt > 0 && elapsed < CONTACT_COOLDOWN_MS) {
+      const remaining = Math.ceil((CONTACT_COOLDOWN_MS - elapsed) / 1000);
+      showToast(`Please wait ${remaining}s before sending another message.`);
+      return;
+    }
+
     const nameInput = document.getElementById('contact-name');
     const emailInput = document.getElementById('contact-email');
     const messageInput = document.getElementById('contact-message');
 
-    const name = nameInput ? nameInput.value.trim() : '';
-    const email = emailInput ? emailInput.value.trim() : '';
-    const message = messageInput ? messageInput.value.trim() : '';
+    // Sanitize control characters (prevents CRLF header injection in mailto subject)
+    const name = stripControlChars(nameInput ? nameInput.value : '', true);
+    const email = stripControlChars(emailInput ? emailInput.value : '', true);
+    const message = stripControlChars(messageInput ? messageInput.value : '', false);
 
     if (!name || !email || !message) {
       showToast('Please complete all form fields.');
       return;
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (name.length < 2 || name.length > 100) {
+      showToast('Name must be between 2 and 100 characters.');
+      if (nameInput) nameInput.focus();
+      return;
+    }
+
+    const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
+    if (email.length > 254 || !emailRegex.test(email)) {
       showToast('Please enter a valid email address.');
       if (emailInput) emailInput.focus();
       return;
     }
 
+    if (message.length < 10 || message.length > 2000) {
+      showToast('Message must be between 10 and 2000 characters.');
+      if (messageInput) messageInput.focus();
+      return;
+    }
+
     const subject = encodeURIComponent(`Portfolio Inquiry from ${name}`);
     const body = encodeURIComponent(`Hi Chinmaya,\n\n${message}\n\nFrom: ${name}\nEmail: ${email}`);
-    
-    // Create temporary link to dispatch mailto reliably
+
+    // Dispatch mailto cleanly without spawning a blank tab
     const mailtoLink = document.createElement('a');
     mailtoLink.href = `mailto:${CHINMAYA_EMAIL}?subject=${subject}&body=${body}`;
-    mailtoLink.target = '_blank';
     mailtoLink.rel = 'noopener noreferrer';
     document.body.appendChild(mailtoLink);
     mailtoLink.click();
     document.body.removeChild(mailtoLink);
 
+    lastContactSubmitAt = now;
     showToast('Opening your email client to send message...');
     form.reset();
   });
